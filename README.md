@@ -28,6 +28,21 @@ npm start
 
 See [`examples/test.js`](examples/test.js) for usage.
 
+### Options
+
+```js
+const client = new AmuleClient(host, port, password, {
+  requestTimeout: 30000, // per-request timeout in ms, 0 disables it
+  autoReconnect: true    // reconnect when the connection drops
+});
+```
+
+With `autoReconnect: false`, a dropped connection rejects pending requests and
+stops. Use it when your code rebuilds the client itself.
+
+`close()` is final. It also stops a reconnect that is already running. To
+connect again, create a new client.
+
 ## License
 
 MIT

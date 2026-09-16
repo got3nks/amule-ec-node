@@ -127,6 +127,8 @@ class AmuleClient {
    * @param {string} password - EC access password
    * @param {Object} [options] - Additional options passed to ECProtocol
    * @param {number} [options.requestTimeout] - Per-request timeout in ms (default 30000)
+   * @param {boolean} [options.autoReconnect] - Reconnect when the socket drops (default true).
+   *   With false, a drop rejects pending requests and stops; the caller decides what next.
    */
   constructor(host, port, password, options = {}) {
     this.session = new ECProtocol(host, port, password, options);

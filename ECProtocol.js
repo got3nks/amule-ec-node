@@ -25,6 +25,7 @@ class ECProtocol {
    * @param {string} password - EC access password (default 'password')
    * @param {Object} [options] - Additional options:
    * @param {number} [options.requestTimeout] - Per-request timeout in ms (default 30000)
+   * @param {boolean} [options.autoReconnect] - Reconnect when the socket drops (default true)
    */
   constructor(host = '127.0.0.1', port = 4712, password = 'password', options = {}) {
     this.host = host;
@@ -32,7 +33,9 @@ class ECProtocol {
     this.password = password;
     this.socket = null;
     this.bufferedData = Buffer.alloc(0);
-    this.manualClose = false;
+    // Set by close() and never cleared: a closed client must not come back.
+    this.closed = false;
+    this.autoReconnect = options.autoReconnect !== undefined ? options.autoReconnect : true;
     this.reconnecting = false;
     this.pendingRequests = [];
     // Per-request timeout in ms (0 = disabled). Default 30s.
@@ -67,38 +70,48 @@ class ECProtocol {
 
   async connect() {
     return new Promise((resolve, reject) => {
-      this.socket = new net.Socket();
-      
+      const socket = new net.Socket();
+      this.socket = socket;
+
       const onError = (err) => reject(err);
-      this.socket.once("error", onError);
-      
-      this.socket.connect(this.port, this.host, () => {
+      // close() can destroy the socket before it connects. That emits 'close'
+      // but not 'error', and would otherwise leave this promise pending forever.
+      const onClose = () => reject(new Error("Connection closed before it was established"));
+      socket.once("error", onError);
+      socket.once("close", onClose);
+
+      socket.connect(this.port, this.host, () => {
         if(DEBUG) console.log("Connected to aMule EC interface");
-        this.socket.removeListener("error", onError);
-        this.setupSocketListeners();
+        socket.removeListener("error", onError);
+        socket.removeListener("close", onClose);
+        this.setupSocketListeners(socket);
         resolve();
       });
     });
   }
 
-  setupSocketListeners() {
-    this.socket.on("close", async () => {
+  shouldReconnect() {
+    return !this.closed && this.autoReconnect && !this.reconnecting;
+  }
+
+  setupSocketListeners(socket = this.socket) {
+    socket.on("close", async () => {
       this.rejectPendingRequests(new Error("Connection closed"));
-      
-      if(this.manualClose === false && !this.reconnecting) {
+
+      if (this.shouldReconnect()) {
         console.warn("[ECProtocol] Connection closed. Attempting reconnect...");
         await this.reconnect();
       }
     });
 
-    this.socket.on("error", async (err) => {
+    socket.on("error", async (err) => {
       console.error("[ECProtocol] Socket error:", err.message);
-      
+
       this.rejectPendingRequests(err);
-      
-      if (!this.socket.destroyed) this.socket.destroy();
-      
-      if (!this.reconnecting) {
+
+      if (!socket.destroyed) socket.destroy();
+
+      if (this.shouldReconnect()) {
         await this.reconnect();
       }
     });
@@ -115,9 +128,11 @@ class ECProtocol {
   }
 
   close() {
+    // Outside the socket check: between reconnect attempts there is no socket,
+    // and the retry loop still has to see the flag.
+    this.closed = true;
+    this.rejectPendingRequests(new Error("Connection manually closed"));
     if (this.socket) {
-      this.manualClose = true;
-      this.rejectPendingRequests(new Error("Connection manually closed"));
       this.socket.end();
       this.socket.destroy();
       this.socket = null;
@@ -125,10 +140,9 @@ class ECProtocol {
   }
 
   async reconnect(retries = 6, delayMs = 10000) {
-    if (this.reconnecting) return;
+    if (this.reconnecting || this.closed) return;
     this.reconnecting = true;
-    this.manualClose = false;
-    
+
     if (this.socket) {
       this.rejectPendingRequests(new Error("Reconnecting"));
       this.socket.removeAllListeners();
@@ -139,11 +153,14 @@ class ECProtocol {
     }
     
     for (let i = 0; i < retries; i++) {
+      if (this.closed) break;
       try {
         if(DEBUG) console.log(`[ECProtocol] Reconnection attempt ${i + 1}...`);
         await this.connect();
+        if (this.closed) break;
         if(DEBUG) console.log(`[ECProtocol] Authentication attempt ${i + 1}...`);
         await this.authenticate();
+        if (this.closed) break;
         console.log("[ECProtocol] Reconnected and authenticated successfully.");
         this.consecutiveTimeouts = 0;
         this.reconnecting = false;
@@ -151,14 +168,24 @@ class ECProtocol {
         if (typeof this.onReconnected === 'function') this.onReconnected();
         return;
       } catch (err) {
+        // close() mid-attempt makes connect() or authenticate() fail; that is
+        // not a reason to try again.
+        if (this.closed) break;
         console.warn(`[ECProtocol] Reconnect attempt ${i + 1} failed:`, err.message);
         if (i < retries - 1) {
           await new Promise(r => setTimeout(r, delayMs));
         }
       }
     }
-    
+
     this.reconnecting = false;
+    if (this.closed) {
+      if (this.socket) {
+        this.socket.destroy();
+        this.socket = null;
+      }
+      return;
+    }
     throw new Error("[ECProtocol] Unable to reconnect after multiple attempts.");
   }
 
