@@ -12,6 +12,8 @@ const {
   PROTOCOL_VERSION
 } = require("./ECDefs");
 
+const ECCrypt = require("./ECCrypt");
+
 const DEBUG = false;
 
 // Advertised to the daemon at AUTH_REQ. Read from package.json so the version
@@ -26,6 +28,11 @@ class ECProtocol {
    * @param {Object} [options] - Additional options:
    * @param {number} [options.requestTimeout] - Per-request timeout in ms (default 30000)
    * @param {boolean} [options.autoReconnect] - Reconnect when the socket drops (default true)
+   * @param {string} [options.encryption] - 'prefer' (default), 'require' or 'off'.
+   *   'prefer' offers the encrypted channel and uses it when the core answers, so
+   *   a 2.3.3 core still works. 'require' refuses to authenticate without it,
+   *   which is the hardened setting: under 'prefer' an on-path attacker can strip
+   *   the offer and get the handshake in the clear.
    */
   constructor(host = '127.0.0.1', port = 4712, password = 'password', options = {}) {
     this.host = host;
@@ -57,6 +64,18 @@ class ECProtocol {
     this.offeredCapabilities = options.offeredCapabilities !== undefined
       ? options.offeredCapabilities
       : ['EC_TAG_CAN_LARGE_TAG_COUNT', 'EC_TAG_CAN_PARTIAL_UPDATE'];
+    this.encryption = options.encryption !== undefined ? options.encryption : 'prefer';
+    if (!['prefer', 'require', 'off'].includes(this.encryption)) {
+      throw new Error(`Unknown encryption option: ${this.encryption}`);
+    }
+    this.aead = new ECCrypt.Session();
+  }
+
+  /** Whether this connection's traffic is sealed, and with which cipher. */
+  get encryptionState() {
+    return this.aead.ready
+      ? { encrypted: true, cipher: this.aead.cipher, cipherName: this.aead.name }
+      : { encrypted: false, cipher: ECCrypt.CIPHER.NONE, cipherName: null };
   }
 
   /**
@@ -273,6 +292,16 @@ class ECProtocol {
           // Port big-endian (network order)
           valueBuffer.writeUInt16BE(port, 4);
           break;
+        case EC_TAG_TYPES.EC_TAGTYPE_CUSTOM:
+          // Raw bytes, or none at all: the AEAD/SRP fields and empty marker tags.
+          if (value === undefined || value === null) {
+            valueBuffer = Buffer.alloc(0);
+          } else if (Buffer.isBuffer(value)) {
+            valueBuffer = value;
+          } else {
+            throw new Error("A CUSTOM tag needs a Buffer");
+          }
+          break;
         case EC_TAG_TYPES.EC_TAGTYPE_HASH16:
           if (typeof value === "string") {
             // Assumes hexadecimal string format.
@@ -330,7 +359,15 @@ class ECProtocol {
     const opcodeBuf = Buffer.from([opcode]);
     const tagCountBuf = this.writeTagCount(tags.length);
     const tagsBuf = Buffer.concat(tags);
-    const appData = Buffer.concat([opcodeBuf, tagCountBuf, tagsBuf]);
+    let appData = Buffer.concat([opcodeBuf, tagCountBuf, tagsBuf]);
+
+    // Seal last, so the header the receiver needs to find the body stays clear.
+    if (this.aead.txEnabled) {
+      appData = this.aead.seal(appData);
+      flags.writeUInt32BE(this.txFlags | EC_FLAGS.EC_FLAG_ENCRYPTED, 0);
+    } else {
+      this.aead.writeDone();
+    }
 
     // Payload length (application data) is written as 4 bytes.
     const lengthBuf = Buffer.alloc(4);
@@ -453,14 +490,27 @@ class ECProtocol {
    * - Then the application layer: 1-byte opcode, 2-byte tag count, then tags.
    */
   parsePacket(buffer) {
+    const flags = buffer.readUInt32BE(0);
+    const payloadLength = buffer.readUInt32BE(4);
+
+    let body = buffer.slice(8, 8 + payloadLength);
+    if ((flags & EC_FLAGS.EC_FLAG_ENCRYPTED) !== 0) {
+      if (!this.aead.ready) {
+        throw new Error("Received a sealed packet before the keys were installed");
+      }
+      body = this.aead.open(body);
+    } else if (this.aead.rxStrict) {
+      // Plaintext once logged in is refused rather than read: accepting it would
+      // let an on-path attacker strip the sealing. Not applied during the
+      // handshake, where a refusal legitimately arrives in clear.
+      throw new Error("Received a plaintext packet on an encrypted connection");
+    }
+
     let offset = 0;
-    const flags = buffer.readUInt32BE(offset);
-    offset += 4;
-    const payloadLength = buffer.readUInt32BE(offset);
-    offset += 4;
-    const opcode = buffer.readUInt8(offset);
+    const opcode = body.readUInt8(offset);
     const opcodeStr=this.getKeyByValue(EC_OPCODES, opcode);
     offset += 1;
+    const buf = body;
 
     // Whether counts in THIS packet use the sentinel-extended format. Read from
     // the packet's own flags rather than from connection state, so the bytes
@@ -468,7 +518,7 @@ class ECProtocol {
     // leaves the bit clear, and then 0xFFFF is a literal count of 65535 and no
     // follow-up bytes may be consumed.
     const largeCount = (flags & EC_FLAGS.EC_FLAG_LARGE_TAG_COUNT) !== 0;
-    const counted = this.readTagCount(buffer, offset, largeCount);
+    const counted = this.readTagCount(buf, offset, largeCount);
     const tagCount = counted.count;
     offset = counted.newOffset;
 
@@ -476,7 +526,7 @@ class ECProtocol {
 
     let tags = [];
     for (let i = 0; i < tagCount; i++) {
-      const result = this.readTag(buffer, offset, largeCount);
+      const result = this.readTag(buf, offset, largeCount);
       tags.push(result.tag);
       offset = result.newOffset;
     }
@@ -640,11 +690,30 @@ class ECProtocol {
       this.createTag(EC_TAGS[name], EC_TAG_TYPES.EC_TAGTYPE_UINT8, 0)
     );
 
+    // Transport encryption. The cipher list, a 32-byte nonce and an ephemeral
+    // X25519 public key all travel together: a core reads an offer without a
+    // usable key as tampering and refuses the login rather than weakening.
+    this.aead.reset();
+    let aeadOffer = [];
+    let keyPair = null;
+    let clientNonce = null;
+    if (this.encryption !== 'off') {
+      keyPair = ECCrypt.generateKeyPair();
+      clientNonce = crypto.randomBytes(ECCrypt.NONCE_TAG_LEN);
+      const raw = (tagId, buf) => this.createTag(tagId, EC_TAG_TYPES.EC_TAGTYPE_CUSTOM, buf);
+      aeadOffer = [
+        raw(EC_TAGS.EC_TAG_CAN_AEAD, Buffer.from(ECCrypt.OFFERED_CIPHERS)),
+        raw(EC_TAGS.EC_TAG_AEAD_CLIENT_NONCE, clientNonce),
+        raw(EC_TAGS.EC_TAG_AEAD_CLIENT_PUBKEY, keyPair.publicKey)
+      ];
+    }
+
     const saltResponse = await this.sendPacket(EC_OPCODES.EC_OP_AUTH_REQ, [
       clientNameTag,
       clientVerTag,
       protocolVerTag,
       ...offeredCapabilities,
+      ...aeadOffer,
     ]);
 
     // Step 2: Make sure we received the salt.
@@ -654,10 +723,15 @@ class ECProtocol {
         `Authentication failed at salt exchange (opcode: 0x${saltResponse.opcode.toString(16)}): ${reason}`
       );
     }
-    const saltBuffer = saltResponse.tags[0].value;
+    // By tag id, not position: with encryption negotiated the cipher, nonce and
+    // public key come first and the salt is no longer tags[0].
+    const saltTag = saltResponse.tags.find(t => t.tagId === EC_TAGS.EC_TAG_PASSWD_SALT);
+    if (!saltTag) {
+      throw new Error("Authentication failed: the salt reply carried no EC_TAG_PASSWD_SALT");
+    }
     // aMule formats the salt as %lX (uppercase hex, no leading zeros) from a uint64.
     // We must match: read as BigInt, convert to uppercase hex without leading zeros.
-    const saltValue = saltBuffer.readBigUInt64BE(0);
+    const saltValue = saltTag.value.readBigUInt64BE(0);
     const hexSalt = saltValue.toString(16).toUpperCase();
     //console.log("Received salt:", hexSalt);
 
@@ -671,14 +745,53 @@ class ECProtocol {
       .digest("hex");
     //console.log("Computed password hash:", passwdHash);
 
+    // Step 3b: install the keys if the core answered the offer, so AUTH_PASSWD
+    // onwards is sealed. The credential for the confirmation is the MD5 hex
+    // digest of the password, lowercased, as ASCII, the same value the core
+    // keeps in ECPassword.
+    const tagValue = (tagId) => saltResponse.tags.find(t => t.tagId === tagId)?.value;
+    const cipherTag = tagValue(EC_TAGS.EC_TAG_AEAD_CIPHER);
+    const serverNonce = tagValue(EC_TAGS.EC_TAG_AEAD_SERVER_NONCE);
+    const serverPubKey = tagValue(EC_TAGS.EC_TAG_AEAD_SERVER_PUBKEY);
+    let credential = null;
+
+    if (keyPair && cipherTag && serverNonce && serverPubKey) {
+      const cipher = cipherTag.readUInt8(0);
+      const transcript = ECCrypt.buildTranscript(
+        ECCrypt.OFFERED_CIPHERS, cipher, clientNonce, serverNonce,
+        keyPair.publicKey, serverPubKey
+      );
+      this.aead.install({
+        shared: ECCrypt.agree(keyPair.privateKey, serverPubKey),
+        cipher, clientNonce, serverNonce, transcript
+      });
+      this.aeadTranscript = transcript;
+      // The core keys the confirmation from its stored ECPassword, lowercased:
+      // the MD5 hex digest of the password, which is what hashedPass holds.
+      credential = Buffer.from(hashedPass.toLowerCase(), "ascii");
+      // AUTH_PASSWD is the last packet that leaves in clear.
+      this.aead.armAfterNextWrite();
+      if (DEBUG) console.log(`[ECProtocol] Encrypted channel: ${this.aead.name}`);
+    } else if (this.encryption === 'require') {
+      throw new Error("Authentication failed: the core did not negotiate an encrypted channel");
+    }
+
     // Step 4: Send the AUTH_PASSWD packet.
     const passwdTag = this.createTag(
       EC_TAGS.EC_TAG_PASSWD_HASH,
       EC_TAG_TYPES.EC_TAGTYPE_HASH16,
       passwdHash
     );
-    
-    const authReply = await this.sendPacket(EC_OPCODES.EC_OP_AUTH_PASSWD, [passwdTag]);
+    const passwdTags = [passwdTag];
+    if (this.aead.ready) {
+      passwdTags.push(this.createTag(
+        EC_TAGS.EC_TAG_AEAD_CLIENT_CONFIRM,
+        EC_TAG_TYPES.EC_TAGTYPE_CUSTOM,
+        ECCrypt.confirmTag(credential, this.aeadTranscript, "ec-confirm-client")
+      ));
+    }
+
+    const authReply = await this.sendPacket(EC_OPCODES.EC_OP_AUTH_PASSWD, passwdTags);
 
     // Step 5: Check the server's response.
     if (authReply.opcode === EC_OPCODES.EC_OP_AUTH_OK) {
@@ -704,7 +817,21 @@ class ECProtocol {
         this.txFlags |= EC_FLAGS.EC_FLAG_LARGE_TAG_COUNT;
       }
 
-      if(DEBUG) console.log("Authentication successful, capabilities:", [...this.serverCapabilities], "txFlags:", this.txFlags);
+      // Check the core's half of the confirmation before trusting the session.
+      // Without this an intermediary that holds the credential could run its own
+      // key exchange with us and relay ours to the core.
+      if (this.aead.ready) {
+        const got = (authReply.tags || [])
+          .find(t => t.tagId === EC_TAGS.EC_TAG_AEAD_SERVER_CONFIRM)?.value;
+        const want = ECCrypt.confirmTag(credential, this.aeadTranscript, "ec-confirm-server");
+        if (!ECCrypt.constantTimeEquals(got, want)) {
+          this.aead.reset();
+          throw new Error("Authentication failed: the core's key confirmation did not match");
+        }
+        this.aead.rxStrict = true;
+      }
+
+      if(DEBUG) console.log("Authentication successful, capabilities:", [...this.serverCapabilities], "txFlags:", this.txFlags, "cipher:", this.aead.name || 'none');
     } else {
       const reason = authReply.tags?.[0]?.humanValue || 'unknown reason';
       throw new Error(

@@ -33,12 +33,27 @@ See [`examples/test.js`](examples/test.js) for usage.
 ```js
 const client = new AmuleClient(host, port, password, {
   requestTimeout: 30000, // per-request timeout in ms, 0 disables it
-  autoReconnect: true    // reconnect when the connection drops
+  autoReconnect: true,   // reconnect when the connection drops
+  encryption: 'prefer'   // 'prefer', 'require' or 'off'
 });
 ```
 
 With `autoReconnect: false`, a dropped connection rejects pending requests and
 stops. Use it when your code rebuilds the client itself.
+
+### Encryption
+
+aMule 3.1.0 and later can encrypt the external connection: X25519 key agreement,
+then AES-128-GCM or ChaCha20-Poly1305 per packet.
+
+- `prefer` (default) offers it and uses it when the core answers, so a 2.3.3 core
+  still works.
+- `require` refuses to authenticate without it. This is the hardened setting:
+  under `prefer` an attacker on the path can strip the offer and get the
+  handshake in the clear.
+- `off` never offers it.
+
+`client.session.encryptionState` reports what was negotiated.
 
 `close()` is final. It also stops a reconnect that is already running. To
 connect again, create a new client.
