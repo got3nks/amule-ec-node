@@ -13,6 +13,7 @@ const {
 } = require("./ECDefs");
 
 const ECCrypt = require("./ECCrypt");
+const ECSrp = require("./ECSrp");
 
 const DEBUG = false;
 
@@ -28,7 +29,14 @@ class ECProtocol {
    * @param {Object} [options] - Additional options:
    * @param {number} [options.requestTimeout] - Per-request timeout in ms (default 30000)
    * @param {boolean} [options.autoReconnect] - Reconnect when the socket drops (default true)
-   * @param {string} [options.encryption] - 'prefer' (default), 'require' or 'off'.
+   * @param {boolean|string[]} [options.allowLegacyAuth] - Permit the pre-SRP
+   *   password challenge against a core that does not offer SRP. Loopback is
+   *   always permitted, because impersonating a core there already needs local
+   *   code execution, which can read the password out of amule.conf anyway.
+   *   Anything else must be listed, or `true` to permit any host. Default false:
+   *   a missing EC_TAG_SRP_B cannot be told from an attacker removing it, and
+   *   the pre-SRP proof is offline-crackable by whoever chose the salt.
+   * @param {string} [options.encryption] - 'require' (default), 'prefer' or 'off'.
    *   'prefer' offers the encrypted channel and uses it when the core answers, so
    *   a 2.3.3 core still works. 'require' refuses to authenticate without it,
    *   which is the hardened setting: under 'prefer' an on-path attacker can strip
@@ -64,11 +72,31 @@ class ECProtocol {
     this.offeredCapabilities = options.offeredCapabilities !== undefined
       ? options.offeredCapabilities
       : ['EC_TAG_CAN_LARGE_TAG_COUNT', 'EC_TAG_CAN_PARTIAL_UPDATE'];
-    this.encryption = options.encryption !== undefined ? options.encryption : 'prefer';
+    this.encryption = options.encryption !== undefined ? options.encryption : 'require';
+    this.allowLegacyAuth = options.allowLegacyAuth !== undefined ? options.allowLegacyAuth : false;
     if (!['prefer', 'require', 'off'].includes(this.encryption)) {
       throw new Error(`Unknown encryption option: ${this.encryption}`);
     }
     this.aead = new ECCrypt.Session();
+    // Which credential scheme the last login used. Null until authenticated.
+    this.srpAuthenticated = null;
+  }
+
+  /**
+   * Whether this peer may use the pre-SRP password challenge.
+   *
+   * Decided from the connected socket, not the configured host: 'localhost' can
+   * be pointed anywhere, and a hostname can resolve either way. Private LAN
+   * ranges are deliberately not exempt. An address in 10/8 says nothing about
+   * the transit, as ExternalConn.cpp notes itself about a WireGuard endpoint
+   * looking local, and one compromised device on the segment is enough.
+   */
+  legacyAuthPermitted() {
+    const peer = this.socket?.remoteAddress;
+    if (peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1') return true;
+    if (this.allowLegacyAuth === true) return true;
+    return Array.isArray(this.allowLegacyAuth) &&
+      (this.allowLegacyAuth.includes(this.host) || this.allowLegacyAuth.includes(peer));
   }
 
   /** Whether this connection's traffic is sealed, and with which cipher. */
@@ -659,6 +687,109 @@ class ECProtocol {
     return { tag, newOffset: offset };
   }
 
+  /**
+   * Take the capabilities off an AUTH_OK reply.
+   *
+   * The daemon advertises optional features as empty EC_TAG_CAN_* tags on this
+   * reply and nowhere else, so they have to be read here or lost. Every present
+   * tag is recorded, not just the ones this client uses: an opcode a daemon does
+   * not know falls through to wxFAIL at the tail of ProcessRequest2, so callers
+   * gate on these rather than sending optimistically.
+   *
+   * Both the set and txFlags are rebuilt rather than merged. A reconnect may
+   * land on a daemon that advertises less, and carrying a negotiated flag over
+   * to one that never echoed it makes it read a differently sized count field
+   * and misparse everything after it.
+   *
+   * @private
+   */
+  _recordServerCapabilities(authReply) {
+    this.serverCapabilities = new Set(
+      (authReply.tags || [])
+        .map(tag => this.getKeyByValue(EC_TAGS, tag.tagId))
+        .filter(name => name.startsWith('EC_TAG_CAN_'))
+    );
+    this.txFlags = EC_FLAGS.EC_FLAG_BASE;
+    if (this.serverCapabilities.has('EC_TAG_CAN_LARGE_TAG_COUNT')) {
+      this.txFlags |= EC_FLAGS.EC_FLAG_LARGE_TAG_COUNT;
+    }
+  }
+
+  /**
+   * Finish an SRP-6a login (aMule 3.3.0 and later).
+   *
+   * The core has already installed its keys and seals from the salt onward, so
+   * unlike the pre-SRP handshake our AUTH_PASSWD is sealed too, not the last
+   * packet in clear.
+   *
+   * @private
+   */
+  async _finishSrpAuth({ saltResponse, srp, keyPair, clientNonce, tagOf }) {
+    const srpB = tagOf(EC_TAGS.EC_TAG_SRP_B);
+    const salt = tagOf(EC_TAGS.EC_TAG_SRP_SALT);
+    const profile = tagOf(EC_TAGS.EC_TAG_SRP_PROFILE);
+    const cipherTag = tagOf(EC_TAGS.EC_TAG_AEAD_CIPHER);
+    const serverNonce = tagOf(EC_TAGS.EC_TAG_AEAD_SERVER_NONCE);
+    const serverPubKey = tagOf(EC_TAGS.EC_TAG_AEAD_SERVER_PUBKEY);
+
+    // SRP without the sealed channel is not a thing the protocol allows.
+    if (!keyPair || !cipherTag || !serverNonce || !serverPubKey) {
+      throw new Error("Authentication failed: the core offered SRP without an encrypted channel");
+    }
+    // Checked before the KDF runs, so an unexpected cost is never allocated.
+    if (!profile || !profile.equals(ECSrp.PROFILE)) {
+      throw new Error(
+        `Authentication failed: unsupported SRP profile ${profile ? profile.toString('hex') : 'none'}`
+      );
+    }
+
+    const cipher = cipherTag.readUInt8(0);
+    const transcript = ECCrypt.buildTranscript(
+      ECCrypt.OFFERED_CIPHERS, cipher, clientNonce, serverNonce, keyPair.publicKey, serverPubKey
+    );
+    this.aead.install({
+      shared: ECCrypt.agree(keyPair.privateKey, serverPubKey),
+      cipher, clientNonce, serverNonce, transcript
+    });
+    this.aeadTranscript = transcript;
+    // The core is already sealing, so seal from this packet on rather than after it.
+    this.aead.txEnabled = true;
+    this.srpAuthenticated = true;
+
+    const { M1, M2 } = ECSrp.clientProof({
+      a: srp.a, A: srp.A, B: srpB, seed: ECSrp.passwordSeed(this.password),
+      salt, credential: ECSrp.CREDENTIAL.PASSWORD, transcript
+    });
+
+    const authReply = await this.sendPacket(EC_OPCODES.EC_OP_AUTH_PASSWD, [
+      this.createTag(EC_TAGS.EC_TAG_SRP_M1, EC_TAG_TYPES.EC_TAGTYPE_CUSTOM, M1)
+    ]);
+
+    if (authReply.opcode !== EC_OPCODES.EC_OP_AUTH_OK) {
+      this.aead.reset();
+      const reason = authReply.tags?.find(t => t.tagId === EC_TAGS.EC_TAG_STRING)?.humanValue
+        || 'unknown reason';
+      throw new Error(
+        `Authentication failed (opcode: 0x${authReply.opcode.toString(16)}): ${reason}`
+      );
+    }
+
+    // No command is sent before the core's proof checks out: without this an
+    // intermediary could run its own exchange with us and relay ours onward.
+    const gotM2 = authReply.tags?.find(t => t.tagId === EC_TAGS.EC_TAG_SRP_M2)?.value;
+    if (!ECCrypt.constantTimeEquals(gotM2, M2)) {
+      this.aead.reset();
+      throw new Error("Authentication failed: the core's SRP proof did not match");
+    }
+    this.aead.rxStrict = true;
+
+    this._recordServerCapabilities(authReply);
+    if (DEBUG) {
+      console.log("[ECProtocol] SRP login over", this.aead.name,
+        "| capabilities:", [...this.serverCapabilities]);
+    }
+  }
+
   /*
    * Authentication flow.
    */
@@ -693,6 +824,7 @@ class ECProtocol {
     // Transport encryption. The cipher list, a 32-byte nonce and an ephemeral
     // X25519 public key all travel together: a core reads an offer without a
     // usable key as tampering and refuses the login rather than weakening.
+    this.srpAuthenticated = null;
     this.aead.reset();
     let aeadOffer = [];
     let keyPair = null;
@@ -708,12 +840,23 @@ class ECProtocol {
       ];
     }
 
+    // SRP. A costs one exponentiation, a few milliseconds, and an old core
+    // ignores a tag it does not know, so it goes out before we know which kind
+    // of core this is. The KDF is not run until the salt arrives.
+    const srp = ECSrp.createClientSession();
+    const srpOffer = [
+      this.createTag(EC_TAGS.EC_TAG_SRP_A, EC_TAG_TYPES.EC_TAGTYPE_CUSTOM, ECSrp.pad(srp.A)),
+      this.createTag(EC_TAGS.EC_TAG_SRP_CREDENTIAL, EC_TAG_TYPES.EC_TAGTYPE_CUSTOM,
+        Buffer.from([ECSrp.CREDENTIAL.PASSWORD]))
+    ];
+
     const saltResponse = await this.sendPacket(EC_OPCODES.EC_OP_AUTH_REQ, [
       clientNameTag,
       clientVerTag,
       protocolVerTag,
       ...offeredCapabilities,
       ...aeadOffer,
+      ...srpOffer,
     ]);
 
     // Step 2: Make sure we received the salt.
@@ -723,6 +866,25 @@ class ECProtocol {
         `Authentication failed at salt exchange (opcode: 0x${saltResponse.opcode.toString(16)}): ${reason}`
       );
     }
+    const tagOf = (tagId) => saltResponse.tags.find(t => t.tagId === tagId)?.value;
+
+    // Which handshake the core speaks. The reply is the only signal: AUTH_REQ is
+    // the first message, so there is nothing to ask beforehand.
+    const srpB = tagOf(EC_TAGS.EC_TAG_SRP_B);
+    if (srpB) {
+      return this._finishSrpAuth({ saltResponse, srp, keyPair, clientNonce, tagOf });
+    }
+
+    // No SRP. Either a core older than 3.3.0, or someone stripped the tags.
+    this.srpAuthenticated = false;
+    if (!this.legacyAuthPermitted()) {
+      throw new Error(
+        "Authentication failed: this core does not offer SRP, and the pre-SRP password " +
+        "challenge is offline-crackable by whoever chose the salt. Pass " +
+        `allowLegacyAuth: ['${this.host}'] to permit it for this host.`
+      );
+    }
+
     // By tag id, not position: with encryption negotiated the cipher, nonce and
     // public key come first and the salt is no longer tags[0].
     const saltTag = saltResponse.tags.find(t => t.tagId === EC_TAGS.EC_TAG_PASSWD_SALT);
@@ -773,6 +935,8 @@ class ECProtocol {
       this.aead.armAfterNextWrite();
       if (DEBUG) console.log(`[ECProtocol] Encrypted channel: ${this.aead.name}`);
     } else if (this.encryption === 'require') {
+      // Only reachable on the permitted legacy path; SRP always encrypts. A
+      // 2.3.3 core cannot encrypt at all, so an exempt peer is allowed through.
       throw new Error("Authentication failed: the core did not negotiate an encrypted channel");
     }
 
@@ -795,27 +959,7 @@ class ECProtocol {
 
     // Step 5: Check the server's response.
     if (authReply.opcode === EC_OPCODES.EC_OP_AUTH_OK) {
-      // The daemon advertises optional features as empty EC_TAG_CAN_* tags on
-      // this reply and nowhere else, so they have to be taken here or lost.
-      // Recorded by name for every tag present, not just the ones this client
-      // happens to use: opcodes a daemon does not know fall through to wxFAIL
-      // at the tail of ProcessRequest2, so callers gate on these rather than
-      // sending optimistically. Reset first — a reconnect may land on a
-      // different daemon.
-      this.serverCapabilities = new Set(
-        (authReply.tags || [])
-          .map(tag => this.getKeyByValue(EC_TAGS, tag.tagId))
-          .filter(name => name.startsWith('EC_TAG_CAN_'))
-      );
-
-      // Rebuilt from scratch, never OR-ed into the previous value: a reconnect
-      // may land on a daemon that advertises less, and carrying a negotiated
-      // bit over to one that never echoed it makes it read a differently sized
-      // count field and misparse everything after it.
-      this.txFlags = EC_FLAGS.EC_FLAG_BASE;
-      if (this.serverCapabilities.has('EC_TAG_CAN_LARGE_TAG_COUNT')) {
-        this.txFlags |= EC_FLAGS.EC_FLAG_LARGE_TAG_COUNT;
-      }
+      this._recordServerCapabilities(authReply);
 
       // Check the core's half of the confirmation before trusting the session.
       // Without this an intermediary that holds the credential could run its own
