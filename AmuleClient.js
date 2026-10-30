@@ -117,7 +117,9 @@ const SHAREDDIR_ERROR = Object.freeze({
   /** The path does not exist, or is not a directory. */
   MISSING_OR_NOT_A_DIRECTORY: 1,
   /** The directory exists but the daemon cannot read it. */
-  UNREADABLE: 2
+  UNREADABLE: 2,
+  /** Outside the roots the core is configured to allow a remote client to share. */
+  OUTSIDE_ROOTS: 3
 });
 
 class AmuleClient {
