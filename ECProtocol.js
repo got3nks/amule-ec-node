@@ -52,6 +52,8 @@ class ECProtocol {
     this.closed = false;
     this.autoReconnect = options.autoReconnect !== undefined ? options.autoReconnect : true;
     this.reconnecting = false;
+    // Set while reconnect() is waiting between attempts; see sleep().
+    this.cancelRetryDelay = null;
     this.pendingRequests = [];
     // Per-request timeout in ms (0 = disabled). Default 30s.
     this.requestTimeout = options.requestTimeout !== undefined ? options.requestTimeout : 30000;
@@ -147,7 +149,9 @@ class ECProtocol {
 
       if (this.shouldReconnect()) {
         console.warn("[ECProtocol] Connection closed. Attempting reconnect...");
-        await this.reconnect();
+        // An async listener has no caller to catch for it.
+        await this.reconnect().catch(err =>
+          console.error("[ECProtocol] Reconnect aborted:", err.message));
       }
     });
 
@@ -159,7 +163,8 @@ class ECProtocol {
       if (!socket.destroyed) socket.destroy();
 
       if (this.shouldReconnect()) {
-        await this.reconnect();
+        await this.reconnect().catch(e =>
+          console.error("[ECProtocol] Reconnect aborted:", e.message));
       }
     });
   }
@@ -178,6 +183,9 @@ class ECProtocol {
     // Outside the socket check: between reconnect attempts there is no socket,
     // and the retry loop still has to see the flag.
     this.closed = true;
+    // A pending backoff timer would otherwise hold the event loop open for up
+    // to a minute after close().
+    if (this.cancelRetryDelay) this.cancelRetryDelay();
     this.rejectPendingRequests(new Error("Connection manually closed"));
     if (this.socket) {
       this.socket.end();
@@ -186,8 +194,49 @@ class ECProtocol {
     }
   }
 
-  async reconnect(retries = 6, delayMs = 10000) {
-    if (this.reconnecting || this.closed) return;
+  /**
+   * Delay before the next attempt, doubling from `baseMs` up to `maxMs`.
+   *
+   * Half of each delay is fixed and half is random, so several clients watching
+   * one core do not line their retries up with each other.
+   */
+  backoffDelay(attempt, baseMs, maxMs) {
+    const ceiling = Math.min(maxMs, baseMs * 2 ** attempt);
+    return Math.round(ceiling / 2 + Math.random() * (ceiling / 2));
+  }
+
+  /** Sleep that close() can cut short, so a closed client stops waiting. */
+  sleep(ms) {
+    return new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        this.cancelRetryDelay = null;
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      this.cancelRetryDelay = done;
+    });
+  }
+
+  /**
+   * Reconnect, backing off between attempts.
+   *
+   * A flat 10s six times was wrong in both directions. A daemon that is only
+   * restarting answers again in about a second, so the first retry waited nine
+   * seconds longer than it needed to. And all six attempts landed inside the
+   * core's failure window, which by default admits ten failures a minute before
+   * locking the address out for five, so one round of retries spent most of that
+   * budget. Backing off starts sooner and spreads the later attempts past the
+   * window.
+   *
+   * Does not throw. It runs from a socket event handler, where a rejection has
+   * no caller and would take the process down; giving up calls onReconnectFailed
+   * instead.
+   *
+   * @returns {Promise<boolean>} true once authenticated again
+   */
+  async reconnect(retries = 8, baseDelayMs = 1000, maxDelayMs = 60000) {
+    if (this.reconnecting || this.closed) return false;
     this.reconnecting = true;
 
     if (this.socket) {
@@ -213,14 +262,14 @@ class ECProtocol {
         this.reconnecting = false;
         // Notify subclasses to clear incremental state (XOR buffers, update caches)
         if (typeof this.onReconnected === 'function') this.onReconnected();
-        return;
+        return true;
       } catch (err) {
         // close() mid-attempt makes connect() or authenticate() fail; that is
         // not a reason to try again.
         if (this.closed) break;
         console.warn(`[ECProtocol] Reconnect attempt ${i + 1} failed:`, err.message);
         if (i < retries - 1) {
-          await new Promise(r => setTimeout(r, delayMs));
+          await this.sleep(this.backoffDelay(i, baseDelayMs, maxDelayMs));
         }
       }
     }
@@ -231,9 +280,12 @@ class ECProtocol {
         this.socket.destroy();
         this.socket = null;
       }
-      return;
+      return false;
     }
-    throw new Error("[ECProtocol] Unable to reconnect after multiple attempts.");
+    const err = new Error(`Unable to reconnect after ${retries} attempts`);
+    console.error(`[ECProtocol] ${err.message}`);
+    if (typeof this.onReconnectFailed === 'function') this.onReconnectFailed(err);
+    return false;
   }
 
   /*
