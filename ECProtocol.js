@@ -55,7 +55,7 @@ class ECProtocol {
     this.pendingRequests = [];
     // Per-request timeout in ms (0 = disabled). Default 30s.
     this.requestTimeout = options.requestTimeout !== undefined ? options.requestTimeout : 30000;
-    // Consecutive timeout counter — after 2 in a row, destroy socket to trigger reconnect
+    // Consecutive timeout counter - after 2 in a row, destroy socket to trigger reconnect
     this.consecutiveTimeouts = 0;
     // Tag names the daemon advertised on its EC_OP_AUTH_OK reply, e.g.
     // "EC_TAG_CAN_SHAREDDIRS_CONFIG". Empty until authenticate() runs, and
@@ -240,7 +240,7 @@ class ECProtocol {
    * Encode a tag/children count, mirroring readTagCount().
    *
    * Once EC_FLAG_LARGE_TAG_COUNT is set, a literal count of 0xFFFF can no
-   * longer be written as a plain uint16 — the peer would read it as the
+   * longer be written as a plain uint16: the peer would read it as the
    * sentinel and consume four bytes that are not there. This client never
    * builds a packet that large, but the codec should not depend on that.
    */
@@ -452,7 +452,7 @@ class ECProtocol {
 
           settled = true;
           cleanup();
-          this.consecutiveTimeouts = 0; // Successful response — reset timeout counter
+          this.consecutiveTimeouts = 0; // Successful response - reset timeout counter
 
           // Process the full packet
           const parsed = this.parsePacket(buffer);
@@ -489,7 +489,7 @@ class ECProtocol {
             // After 2 consecutive timeouts, the connection is likely dead.
             // Destroy the socket to trigger the 'close' handler → automatic reconnect.
             if (this.consecutiveTimeouts >= 2 && this.socket && !this.socket.destroyed) {
-              console.warn(`[ECProtocol] ${this.consecutiveTimeouts} consecutive timeouts — destroying socket to trigger reconnect`);
+              console.warn(`[ECProtocol] ${this.consecutiveTimeouts} consecutive timeouts - destroying socket to trigger reconnect`);
               this.socket.destroy();
             }
 
@@ -542,7 +542,7 @@ class ECProtocol {
 
     // Whether counts in THIS packet use the sentinel-extended format. Read from
     // the packet's own flags rather than from connection state, so the bytes
-    // describe themselves. A daemon that never negotiated it — 2.3.3 included —
+    // describe themselves. A daemon that never negotiated it, 2.3.3 included,
     // leaves the bit clear, and then 0xFFFF is a literal count of 65535 and no
     // follow-up bytes may be consumed.
     const largeCount = (flags & EC_FLAGS.EC_FLAG_LARGE_TAG_COUNT) !== 0;
@@ -566,7 +566,7 @@ class ECProtocol {
    * Read a tag/children count, honouring the sentinel-extended format.
    *
    * Plain form is a uint16. Under EC_FLAG_LARGE_TAG_COUNT a uint16 of 0xFFFF is
-   * a marker meaning "a uint32 count follows" — which is why the extended form
+   * a marker meaning "a uint32 count follows", which is why the extended form
    * may only be read when the packet actually carries the flag: without it that
    * same 0xFFFF is a legitimate literal count of 65535 children.
    */
@@ -618,7 +618,7 @@ class ECProtocol {
     let tagValue;
 
     if (hasChildren) {
-      // Read child count — 2 bytes normally, 6 in the sentinel-extended form.
+      // Read child count - 2 bytes normally, 6 in the sentinel-extended form.
       const counted = this.readTagCount(buffer, offset, largeCount);
       const childCount = counted.count;
       offset = counted.newOffset;
@@ -815,7 +815,7 @@ class ECProtocol {
 
     // Capabilities we offer. The daemon only acts on one if it echoes it back
     // in AUTH_OK, and a daemon that does not know a tag simply never looks it
-    // up — so offering costs nothing against an old core, 2.3.3 included, and
+    // up, so offering costs nothing against an old core, 2.3.3 included, and
     // every behaviour below stays gated on the echo rather than on the offer.
     const offeredCapabilities = this.offeredCapabilities.map(name =>
       this.createTag(EC_TAGS[name], EC_TAG_TYPES.EC_TAGTYPE_UINT8, 0)

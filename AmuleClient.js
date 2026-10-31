@@ -135,7 +135,7 @@ class AmuleClient {
   constructor(host, port, password, options = {}) {
     this.session = new ECProtocol(host, port, password, options);
 
-    // Clear incremental state on reconnection — aMule resets its
+    // Clear incremental state on reconnection - aMule resets its
     // server-side diff state, so our XOR buffers and update cache
     // would produce corrupted data if not cleared.
     this.session.onReconnected = () => {
@@ -175,7 +175,7 @@ class AmuleClient {
    * Refuse to send an opcode the daemon never advertised.
    *
    * Not a nicety: an opcode a daemon does not know falls through to the tail of
-   * ProcessRequest2, which logs and then hits wxFAIL — that aborts a debug
+   * ProcessRequest2, which logs and then hits wxFAIL - that aborts a debug
    * build outright, and compiles out in a release build, which answers
    * EC_OP_FAILED instead. Since the failure mode depends on how the daemon was
    * compiled, the only safe move is not to send it. Same hazard class as
@@ -190,7 +190,7 @@ class AmuleClient {
     if (!this.hasCapability(tagName)) {
       throw new Error(
         `${what} needs a daemon advertising ${tagName}; this one did not. ` +
-        `Nothing was sent — an unsupported opcode can abort a debug-built core.`
+        `Nothing was sent - an unsupported opcode can abort a debug-built core.`
       );
     }
   }
@@ -216,7 +216,7 @@ class AmuleClient {
    * Interpret the reply to EC_OP_CREATE_CATEGORY / EC_OP_UPDATE_CATEGORY.
    *
    * These are the only commands whose EC_OP_FAILED is ambiguous, so the richer
-   * parsing lives here rather than in _isSuccess() — a dozen other methods rely
+   * parsing lives here rather than in _isSuccess() - a dozen other methods rely
    * on that meaning nothing more than "the opcode is EC_OP_NOOP".
    *
    * EC_OP_NOOP means everything was applied. On EC_OP_FAILED the discriminator
@@ -226,7 +226,7 @@ class AmuleClient {
    * wording that no protocol rule holds still.
    *
    *   EC_TAG_CATEGORY + EC_TAG_CATEGORY_PATH
-   *     The path could not be used — CPath::MakeDir failed — but the title,
+   *     The path could not be used - CPath::MakeDir failed - but the title,
    *     comment, colour and priority were stored and SaveCats() ran. The path
    *     tag carries the path aMule kept instead, which for an update is the
    *     category's previous path and for a create is the incoming directory.
@@ -241,8 +241,8 @@ class AmuleClient {
    * EC_OP_DELETE_CATEGORY has its own reply shapes and its own reader; see
    * _parseCategoryDeleteResult().
    *
-   * Cores built before amule-org/amule#1228 never send the second shape — they
-   * abort on the out-of-range index instead of replying — so it is parsed when
+   * Cores built before amule-org/amule#1228 never send the second shape - they
+   * abort on the out-of-range index instead of replying - so it is parsed when
    * present and never required. Such a core answers an out-of-range update with
    * the first shape instead, and this client will report it as a partially
    * applied update, because on the wire that is all it is told.
@@ -262,7 +262,7 @@ class AmuleClient {
     }
 
     // Below, `message` is only ever tested for presence. Its text is carried to
-    // the caller and never read here — see the note on wxTRANSLATE above.
+    // the caller and never read here - see the note on wxTRANSLATE above.
 
     if (pathTag) {
       return {
@@ -305,7 +305,7 @@ class AmuleClient {
    * protected or malformed delete as a missing category.
    *
    * amule-org/amule#1232 gives delete the shape #1228 established, and the
-   * discriminator stays structural — the echoed index, not the wording:
+   * discriminator stays structural - the echoed index, not the wording:
    *
    *   no EC_TAG_CATEGORY          The request did not carry a readable index.
    *                               ("Malformed category request.")
@@ -320,8 +320,8 @@ class AmuleClient {
    *
    * BACKWARD COMPATIBILITY: a core predating #1232 answers EC_OP_NOOP to every
    * delete, including the three it discards, so against one of those this
-   * reports success for a delete that did nothing. That is not a regression —
-   * it is what the old bare boolean said too — and it cannot be detected from
+   * reports success for a delete that did nothing. That is not a regression:
+   * it is what the old bare boolean said too, and it cannot be detected from
    * the reply, which carries no version. A caller that must be certain has to
    * re-read getCategories(). Nothing here requires a failure reply to arrive,
    * so the parsing is purely additive against any core.
@@ -576,7 +576,7 @@ class AmuleClient {
 
     return response.tags.map(tag => {
       const fields = this._parseDownloadFields(tag);
-      // Decode buffer fields (full data, no XOR — use ecid=0 as throwaway state)
+      // Decode buffer fields (full data, no XOR - use ecid=0 as throwaway state)
       this._reconstructBufferFields(0, fields);
       if (this._ecBufferState) this._ecBufferState.delete(0);
       fields.raw = this.buildTagTree(tag.children);
@@ -684,7 +684,7 @@ class AmuleClient {
       this._updateState.sharedFiles.set(ecid, { ...existing, ...updates });
     }
     // Remove shared files no longer present (unshared). Which reply shape says
-    // "gone" depends on the negotiated protocol — see _removedEcids().
+    // "gone" depends on the negotiated protocol - see _removedEcids().
     for (const ecid of this._removedEcids(response, seenSharedFiles, this._updateState.sharedFiles.keys())) {
       if (this._updateState.sharedFiles.has(ecid)) {
         if (DEBUG) console.log(`[DEBUG] Removing stale shared file ecid=${ecid}`);
@@ -705,12 +705,12 @@ class AmuleClient {
           // Download already gone (cleared externally or by aMule)
           hashesToRemove.push(hash);
         } else if (dl.status === 9) {
-          // PS_COMPLETE — ready to clear
+          // PS_COMPLETE - ready to clear
           ecidsToClear.push(ecid);
           hashesToRemove.push(hash);
           if (DEBUG) console.log(`[DEBUG] Clearing completed download: hash=${hash}, ecid=${ecid}`);
         }
-        // status 8 (PS_COMPLETING) — keep waiting
+        // status 8 (PS_COMPLETING) - keep waiting
       }
 
       for (const hash of hashesToRemove) {
@@ -740,8 +740,8 @@ class AmuleClient {
       }
       // Remove disconnected clients no longer present
       // Not _removedEcids(): the daemon emits the whole client list on every
-      // reply regardless of the negotiated protocol — no skip-unchanged, no
-      // tombstones — so absence really does mean gone here.
+      // reply regardless of the negotiated protocol - no skip-unchanged, no
+      // tombstones - so absence really does mean gone here.
       for (const ecid of [...this._updateState.clients.keys()]) {
         if (!seenClients.has(ecid)) {
           if (DEBUG) console.log(`[DEBUG] Removing stale client ecid=${ecid}`);
@@ -858,8 +858,8 @@ class AmuleClient {
    * Whether the running search is finished.
    *
    * Prefers EC_TAG_SEARCH_LIFECYCLE_STATE, which says so outright. The legacy
-   * EC_TAG_SEARCH_STATUS sentinel it falls back to is ambiguous — aMule's own
-   * source calls it "the unchanged overloaded sentinel for pre-3.1" — and 0
+   * EC_TAG_SEARCH_STATUS sentinel it falls back to is ambiguous - aMule's own
+   * source calls it "the unchanged overloaded sentinel for pre-3.1" - and 0
    * means both "not started" and "finished", while a just-started search still
    * reports the previous one's 100. Measured on a live core: at t=0 the
    * sentinel read 100 and the lifecycle state read RUNNING.
@@ -901,7 +901,7 @@ class AmuleClient {
    *   if the core reports FINISHED: aMule keeps the previous search's results
    *   and its FINISHED state across a reconnect, so on a fresh connection that
    *   verdict is about someone else's search. Read `lifecycleState` directly to
-   *   see it anyway — {@link AmuleClient.SEARCH_LIFECYCLE} names the values.
+   *   see it anyway - {@link AmuleClient.SEARCH_LIFECYCLE} names the values.
    *
    *   `resultCount` is the core's own count, useful for spotting results still
    *   arriving while RUNNING. `percent` is the unambiguous 0-100 companion to
@@ -953,8 +953,8 @@ class AmuleClient {
   /**
    * Get the results of a completed search.
    *
-   * aMule can return several filenames for one hash — the expandable tree the
-   * GUI shows — but only if the caller asks. Grouping is opt-in: the daemon
+   * aMule can return several filenames for one hash - the expandable tree the
+   * GUI shows - but only if the caller asks. Grouping is opt-in: the daemon
    * checks for the mere presence of an EC_TAG_SEARCH_PARENT tag on the request
    * and otherwise stays parents-only, which is why this defaults to off and
    * existing callers see exactly what they saw before.
@@ -962,7 +962,7 @@ class AmuleClient {
    * With `groupByHash`, children come back as further TOP-LEVEL tags rather
    * than nested ones, each carrying its parent's ECID. They are rebuilt into a
    * `children` array here, because the source-count sort would otherwise
-   * scatter them away from their parent — children carry their own counts.
+   * scatter them away from their parent - children carry their own counts.
    *
    * Sending the flag to a daemon predating the feature (aMule 2f31fd6fe, in no
    * release as of 3.0.1) is harmless: the unknown tag is ignored and the reply
@@ -986,7 +986,7 @@ class AmuleClient {
    *
    *   Nothing is cached: every call reads the core's current set. That set is
    *   whatever the core holds, which before your own startSearch() is the
-   *   previous search's — kept across reconnects. Gate on
+   *   previous search's - kept across reconnects. Gate on
    *   {@link AmuleClient#getSearchProgress}'s `complete` rather than calling
    *   this cold. Reading it cold is still legitimate and deliberately allowed:
    *   {@link AmuleClient#getClientSharedFiles} does exactly that.
@@ -1157,7 +1157,7 @@ class AmuleClient {
       this.session.createTag(
         EC_TAGS.EC_TAG_FRIEND_SHARED,
         EC_TAG_TYPES.EC_TAGTYPE_CUSTOM,
-        undefined,  // container tag — carries only the subtag below
+        undefined,  // container tag - carries only the subtag below
         [
           {
             tagId: subTagId,
@@ -1346,7 +1346,7 @@ class AmuleClient {
    *
    * Requires a daemon advertising EC_TAG_CAN_SHAREDDIRS_CONFIG (aMule
    * ea20f8610, #530, in no release as of 3.0.1). Throws without sending
-   * anything when it is absent — see {@link AmuleClient#_requireCapability}.
+   * anything when it is absent - see {@link AmuleClient#_requireCapability}.
    *
    * @returns {Promise<Array<{ path: string, recursive: boolean }>>} One entry per
    *   configured root. `recursive` marks a root whose whole subtree is shared;
@@ -1383,7 +1383,7 @@ class AmuleClient {
    *
    * Validation is per path and the result is partial: aMule applies every path
    * that validated and reports the others individually. So an empty `rejected`
-   * means everything was taken, and a non-empty one does NOT mean nothing was —
+   * means everything was taken, and a non-empty one does NOT mean nothing was.
    * `success` says the daemon accepted and persisted the request, not that every
    * path in it survived.
    *
@@ -1397,7 +1397,7 @@ class AmuleClient {
    * @param {Array<string|{ path: string, recursive?: boolean }>} dirs - Roots to
    *   share. A bare string is shared non-recursively.
    * @returns {Promise<{ success: boolean, rejected: Array<{ path: string, error: number }> }>}
-   *   `error` is an {@link AmuleClient.SHAREDDIR_ERROR} code — a number, never a
+   *   `error` is an {@link AmuleClient.SHAREDDIR_ERROR} code - a number, never a
    *   sentence, so the daemon's locale cannot leak into the caller's UI.
    * @throws {Error} If the daemon did not advertise the capability, or `dirs` is
    *   not an array of usable paths
@@ -1464,7 +1464,7 @@ class AmuleClient {
    * @returns {Promise<{ success: boolean, categoryId: number|null, applied: 'full'|'partial'|'none', reason: string|null, message: string|null, keptPath: string|null }>}
    *   `success` is true when the category exists afterwards, which includes the
    *   case where aMule refused the download path: it still creates the category
-   *   and falls back to the incoming directory. `applied` tells the two apart —
+   *   and falls back to the incoming directory. `applied` tells the two apart:
    *   'full' when the path was taken, 'partial' when it was not, with `reason`
    *   set to 'path_rejected' and `keptPath` holding the directory aMule used.
    *   `categoryId` is only sent by aMule on the 'partial' reply; a clean create
@@ -1532,9 +1532,9 @@ class AmuleClient {
    * @param {number} priority - Download priority
    * @returns {Promise<{ success: boolean, applied: 'full'|'partial'|'none', reason: string|null, message: string|null, keptPath: string|null }>}
    *   `applied` is 'full' when aMule took every field, 'partial' when it stored
-   *   the title, comment, colour and priority but refused the path — `reason`
+   *   the title, comment, colour and priority but refused the path - `reason`
    *   is then 'path_rejected' and `keptPath` holds the path it kept, and this
-   *   still counts as `success: true` because the update did land — and 'none'
+   *   still counts as `success: true` because the update did land - and 'none'
    *   when nothing was applied, with `reason` 'no_such_category' for an index
    *   past the end of the list. `message` is aMule's own text when it sends
    *   any, verbatim and in the daemon's locale, so log it rather than match it.
@@ -1598,7 +1598,7 @@ class AmuleClient {
    *   discarded the request, with `reason` naming which guard refused it:
    *   'default_category' for index 0, 'no_such_category' for an index past the
    *   end of the list, 'malformed_request' when it could not read an index at
-   *   all. There is no 'partial' — a delete either happened or did not — and no
+   *   all. There is no 'partial' - a delete either happened or did not - and no
    *   `keptPath`, which aMule deliberately never sends for a delete. `message`
    *   is aMule's own English text when it sends any.
    *
@@ -1701,7 +1701,7 @@ class AmuleClient {
   /**
    * Set the comment and rating on a shared file.
    *
-   * aMule's EC handler always writes both fields together — missing tags are
+   * aMule's EC handler always writes both fields together - missing tags are
    * treated as "clear" (empty comment / zero rating). To update only one field
    * while preserving the other, read the current values via getSharedFiles()
    * first and re-supply the unchanged one here.
@@ -1710,7 +1710,7 @@ class AmuleClient {
    *
    * @param {string} fileHash - MD4 hash of the shared file
    * @param {string} comment - Comment text (empty string clears)
-   * @param {number} rating - Rating 0–5 (0 = not rated)
+   * @param {number} rating - Rating 0-5 (0 = not rated)
    * @returns {Promise<boolean>} True if the command was accepted
    */
   async setFileRatingComment(fileHash, comment, rating) {
@@ -1751,7 +1751,7 @@ class AmuleClient {
   /**
    * Decide which tracked ECIDs a getUpdate() reply removes.
    *
-   * The two protocols are opposites and the choice is not ours to make — it is
+   * The two protocols are opposites and the choice is not ours to make - it is
    * whichever the daemon confirmed at auth:
    *
    *   legacy (no EC_TAG_CAN_PARTIAL_UPDATE echo, e.g. aMule 2.3.3)
@@ -1878,12 +1878,12 @@ class AmuleClient {
 
       // Step 2: XOR-reconstruct with previous state
       // Mirrors aMule's RLE_Data exactly:
-      //   1. Realloc(newSize) — resize m_buff to match incoming size
+      //   1. Realloc(newSize) - resize m_buff to match incoming size
       //      (preserves overlap, zero-extends on grow, truncates on shrink)
-      //   2. m_buff[k] ^= decBuf[k] — XOR diff onto resized prev
+      //   2. m_buff[k] ^= decBuf[k] - XOR diff onto resized prev
       //
       // IMPORTANT: The data is stored in column-major (interleaved) order.
-      // aMule's Realloc operates on the raw interleaved bytes — it does NOT
+      // aMule's Realloc operates on the raw interleaved bytes - it does NOT
       // de-interleave before resizing. This means on size change, the column
       // stride changes and the overlapping bytes represent different logical
       // positions. aMule's own code does this too, so we match it exactly.
@@ -1895,7 +1895,7 @@ class AmuleClient {
         // Realloc: resize prev to decoded.length (same as aMule's Realloc)
         let resized;
         if (prev.length === decoded.length) {
-          resized = Buffer.from(prev); // copy — don't mutate stored state
+          resized = Buffer.from(prev); // copy - don't mutate stored state
         } else if (decoded.length > prev.length) {
           // Grow: copy old data, zero-fill extension
           resized = Buffer.alloc(decoded.length, 0);
@@ -1911,7 +1911,7 @@ class AmuleClient {
         current = resized;
         xorApplied = true;
       } else {
-        // First update — no previous state, decoded IS the full data
+        // First update - no previous state, decoded IS the full data
         current = decoded;
       }
 
@@ -2390,15 +2390,15 @@ class AmuleClient {
   /**
    * Read the core's directory preferences.
    *
-   * Not cached: aMule applies these live — a prefs write calls
-   * EnableDirectoryWatcher — so the value can change under a long-lived
+   * Not cached: aMule applies these live - a prefs write calls
+   * EnableDirectoryWatcher - so the value can change under a long-lived
    * connection. Re-read when it matters.
    *
    * @returns {Promise<{ incoming: string|undefined, temp: string|undefined, shared: string[], shareHidden: boolean, autoRescan: boolean, followSymlinks: boolean, excludePatterns: string|undefined, excludeRegex: boolean }>}
    *   `autoRescan` says the core watches its shared directories itself, so a
    *   caller need not issue EC_OP_SHAREDFILES_RELOAD after its own changes.
    *   False when the user turned it off and equally on a core too old to send
-   *   the tag — 2.3.3's block ends at EC_TAG_DIRECTORIES_SHARE_HIDDEN and never
+   *   the tag - 2.3.3's block ends at EC_TAG_DIRECTORIES_SHARE_HIDDEN and never
    *   reused 0x1A05, so absence is unambiguous.
    */
   async getDirectoryPreferences() {
@@ -2439,7 +2439,7 @@ class AmuleClient {
 
   /**
    * Set connection preferences on aMule.
-   * Only the fields provided will be updated — omitted fields remain unchanged.
+   * Only the fields provided will be updated - omitted fields remain unchanged.
    * All speed/capacity values are in kB/s.
    * @param {Object} prefs - Preferences to set (all optional):
    *   { slotAllocation (kB/s per upload slot), maxDownload (kB/s, 0=unlimited),
@@ -2523,14 +2523,14 @@ class AmuleClient {
     const prefsTag = tags.find(t => t.tagId === EC_TAGS.EC_TAG_PREFS_DIRECTORIES);
     if (!prefsTag || !prefsTag.children) return result;
 
-    // Value tags — read humanValue
+    // Value tags - read humanValue
     const valueFields = {
       [EC_TAGS.EC_TAG_DIRECTORIES_INCOMING]: 'incoming',
       [EC_TAGS.EC_TAG_DIRECTORIES_TEMP]: 'temp',
       [EC_TAGS.EC_TAG_DIRECTORIES_EXCLUDE_PATTERNS]: 'excludePatterns'
     };
 
-    // Presence tags — aMule adds these only when true and omits them when
+    // Presence tags - aMule adds these only when true and omits them when
     // false, so they arrive as zero-length CECEmptyTags with no value at all.
     const presenceFields = {
       [EC_TAGS.EC_TAG_DIRECTORIES_SHARE_HIDDEN]: 'shareHidden',
@@ -2576,7 +2576,7 @@ class AmuleClient {
     const prefsTag = tags.find(t => t.tagId === EC_TAGS.EC_TAG_PREFS_CONNECTIONS);
     if (!prefsTag || !prefsTag.children) return result;
 
-    // Value tags — read humanValue
+    // Value tags - read humanValue
     const valueFields = {
       [EC_TAGS.EC_TAG_CONN_SLOT_ALLOCATION]: 'slotAllocation',
       [EC_TAGS.EC_TAG_CONN_MAX_DL]: 'maxDownload',
@@ -2588,7 +2588,7 @@ class AmuleClient {
       [EC_TAGS.EC_TAG_CONN_MAX_CONN]: 'maxConnections'
     };
 
-    // Presence tags — present = true, absent = false
+    // Presence tags - present = true, absent = false
     const presenceFields = {
       [EC_TAGS.EC_TAG_CONN_UDP_DISABLE]: 'udpDisabled',
       [EC_TAGS.EC_TAG_CONN_AUTOCONNECT]: 'autoConnect',

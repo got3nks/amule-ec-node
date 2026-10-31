@@ -22,7 +22,7 @@ const EC_FLAGS = {
   EC_FLAG_UNKNOWN_MASK: 0xff7f7f00
 };
 
-/** Sentinel uint16 count meaning "a uint32 count follows" — only when negotiated. */
+/** Sentinel uint16 count meaning "a uint32 count follows" - only when negotiated. */
 const EC_TAGCOUNT_SENTINEL = 0xFFFF;
 
 const EC_OPCODES = {
