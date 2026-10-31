@@ -988,7 +988,7 @@ class ECProtocol {
       if (DEBUG) console.log(`[ECProtocol] Encrypted channel: ${this.aead.name}`);
     } else if (this.encryption === 'require') {
       // Only reachable on the permitted legacy path; SRP always encrypts. A
-      // 2.3.3 core cannot encrypt at all, so an exempt peer is allowed through.
+      // 2.3.3 core cannot encrypt at all, so it needs encryption: 'prefer'.
       throw new Error("Authentication failed: the core did not negotiate an encrypted channel");
     }
 
