@@ -519,22 +519,24 @@ const EC_SOURCE_FROM = {
   SF_SEARCH_RESULT: 8
 };
 
-// Download states (from aMule Constants.h EDownloadState)
+// Download states (from aMule Constants.h EDownloadState), sent as the raw
+// enum value in EC_TAG_CLIENT_DOWNLOAD_STATE. Order unchanged since 2010.
 const EC_DOWNLOAD_STATE = {
   DS_DOWNLOADING: 0,
   DS_ONQUEUE: 1,
   DS_CONNECTED: 2,
   DS_CONNECTING: 3,
   DS_WAITCALLBACK: 4,
-  DS_REQHASHSET: 5,
-  DS_NONEEDEDPARTS: 6,
-  DS_TOOMANYCONNS: 7,
-  DS_TOOMANYCONNSIP: 8,
-  DS_LOWTOLOWIP: 9,
-  DS_BANNED: 10,
-  DS_ERROR: 11,
-  DS_WAITCALLBACKKAD: 12,
+  DS_WAITCALLBACKKAD: 5,
+  DS_REQHASHSET: 6,
+  DS_NONEEDEDPARTS: 7,
+  DS_TOOMANYCONNS: 8,
+  DS_TOOMANYCONNSKAD: 9,
+  DS_LOWTOLOWIP: 10,
+  DS_BANNED: 11,
+  DS_ERROR: 12,
   DS_NONE: 13,
+  DS_REMOTEQUEUEFULL: 14,
 };
 
 // Upload states (from aMule Constants.h EUploadState)
